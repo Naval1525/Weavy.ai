@@ -39,6 +39,7 @@ export function LLMNode(props: NodeProps<WorkflowFlowNode>) {
     <BaseNodeWrapper
       title="LLM (Gemini)"
       subtitle="Inputs: system_prompt, user_message, images[] → Output: text"
+      isRunning={Boolean((data as Record<string, unknown>)?.isRunning)}
     >
       <div className="space-y-2">
         <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">

@@ -28,7 +28,7 @@ export function UploadVideoNode(props: NodeProps<WorkflowFlowNode>) {
   );
 
   return (
-    <BaseNodeWrapper title="Upload Video" subtitle="Output: video URL">
+    <BaseNodeWrapper title="Upload Video" subtitle="Output: video URL" isRunning={Boolean((data as Record<string, unknown>)?.isRunning)}>
       <div className="space-y-2">
         <input
           ref={inputRef}

@@ -28,7 +28,7 @@ export function UploadImageNode(props: NodeProps<WorkflowFlowNode>) {
   );
 
   return (
-    <BaseNodeWrapper title="Upload Image" subtitle="Output: image URL">
+    <BaseNodeWrapper title="Upload Image" subtitle="Output: image URL" isRunning={Boolean((data as Record<string, unknown>)?.isRunning)}>
       <div className="space-y-2">
         <input
           ref={inputRef}

@@ -43,6 +43,7 @@ export function CropImageNode(props: NodeProps<WorkflowFlowNode>) {
     <BaseNodeWrapper
       title="Crop Image"
       subtitle="Input: image → Output: cropped image URL (FFmpeg)"
+      isRunning={Boolean((data as Record<string, unknown>)?.isRunning)}
     >
       <div className="space-y-2">
         <p className="text-xs text-zinc-500 dark:text-zinc-400">

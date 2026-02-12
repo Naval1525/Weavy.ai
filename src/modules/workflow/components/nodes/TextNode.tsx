@@ -22,7 +22,7 @@ export function TextNode(props: NodeProps<WorkflowFlowNode>) {
   );
 
   return (
-    <BaseNodeWrapper title="Text" subtitle="Output: text">
+    <BaseNodeWrapper title="Text" subtitle="Output: text" isRunning={Boolean((data as Record<string, unknown>)?.isRunning)}>
       <textarea
         value={text}
         onChange={onChange}

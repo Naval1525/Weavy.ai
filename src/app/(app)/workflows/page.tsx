@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { NewWorkflowButton } from "@/app/(app)/workflows/NewWorkflowButton";
+import { TemplateWorkflowButton } from "@/app/(app)/workflows/TemplateWorkflowButton";
 import { prisma } from "@/lib/db";
 import { requireDbUser } from "@/server/auth";
 
@@ -23,13 +24,16 @@ export default async function WorkflowsPage() {
               Create a workflow or open one to edit and run it.
             </p>
           </div>
-          <NewWorkflowButton />
+          <div className="flex items-center gap-2">
+            <NewWorkflowButton />
+            <TemplateWorkflowButton />
+          </div>
         </div>
 
         <div className="mt-6 rounded-2xl border border-zinc-200 bg-white p-4 dark:border-white/10 dark:bg-white/5">
           {workflows.length === 0 ? (
             <div className="py-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
-              No workflows yet. Click &quot;New workflow&quot; to create one.
+              No workflows yet. Click &quot;New workflow&quot; or &quot;From template&quot; (Marketing Kit) to create one.
             </div>
           ) : (
             <ul className="divide-y divide-zinc-200 dark:divide-white/10">

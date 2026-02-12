@@ -10,9 +10,12 @@ import {
   type EdgeTypes,
   type NodeTypes,
 } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Download, FolderInput, Save } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  getWorkflowRunDetails,
+  saveWorkflow,
   startWorkflowRun,
   type WorkflowRunListItem,
 } from "@/app/(app)/workflows/[workflowId]/actions";
@@ -60,10 +63,101 @@ export function WorkflowBuilder(props: {
 }) {
   const { nodes, edges, initialize, onNodesChange, onEdgesChange, onConnect, undo, redo, canUndo, canRedo } =
     useWorkflowBuilderStore();
+  const [workflowName, setWorkflowName] = useState(props.workflowName);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const autoSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isInitialMount = useRef(true);
   const [dagValidation, setDagValidation] = useState<DAGValidationResult | null>(null);
   const [runState, setRunState] = useState<"idle" | "running" | "done" | "error">("idle");
   const [runError, setRunError] = useState<string | null>(null);
   const [runCount, setRunCount] = useState(0);
+  const [currentRunId, setCurrentRunId] = useState<string | null>(null);
+  const [runningNodeIds, setRunningNodeIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setWorkflowName(props.workflowName);
+  }, [props.workflowName]);
+
+  const performSave = useCallback(async () => {
+    setSaveStatus("saving");
+    setSaveError(null);
+    const result = await saveWorkflow(props.workflowId, workflowName, nodes, edges);
+    if (result.ok) {
+      setSaveStatus("saved");
+      setTimeout(() => setSaveStatus("idle"), 2000);
+    } else {
+      setSaveError(result.error);
+      setSaveStatus("error");
+    }
+  }, [props.workflowId, workflowName, nodes, edges]);
+
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    if (autoSaveTimeoutRef.current) clearTimeout(autoSaveTimeoutRef.current);
+    autoSaveTimeoutRef.current = setTimeout(() => {
+      performSave();
+      autoSaveTimeoutRef.current = null;
+    }, 2000);
+    return () => {
+      if (autoSaveTimeoutRef.current) clearTimeout(autoSaveTimeoutRef.current);
+    };
+  }, [nodes, edges, workflowName, performSave]);
+
+  const handleExport = useCallback(() => {
+    const payload = {
+      name: workflowName,
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        type: n.type,
+        position: n.position,
+        data: n.data ?? {},
+      })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? null,
+        targetHandle: e.targetHandle ?? null,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `workflow-${workflowName.replace(/\s+/g, "-") || "export"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [workflowName, nodes, edges]);
+
+  const handleImport = useCallback(() => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "application/json,.json";
+    input.onchange = (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const raw = reader.result as string;
+          const data = JSON.parse(raw) as { name?: string; nodes?: unknown[]; edges?: unknown[] };
+          const importedNodes = Array.isArray(data.nodes) ? normalizeNodes(data.nodes as WorkflowFlowNode[]) : [];
+          const importedEdges = Array.isArray(data.edges) ? normalizeEdges(data.edges as WorkflowFlowEdge[]) : [];
+          if (typeof data.name === "string") setWorkflowName(data.name);
+          initialize({ nodes: importedNodes, edges: importedEdges });
+        } catch {
+          setSaveError("Invalid JSON");
+          setSaveStatus("error");
+        }
+      };
+      reader.readAsText(file);
+    };
+    input.click();
+  }, [initialize]);
 
   const runDagValidation = useCallback(() => {
     setDagValidation(validateDAG(nodes, edges));
@@ -78,15 +172,35 @@ export function WorkflowBuilder(props: {
     }
     setRunState("running");
     setRunError(null);
+    setCurrentRunId(null);
+    setRunningNodeIds([]);
     const result = await startWorkflowRun(props.workflowId, nodes, edges);
     if (result.ok) {
-      setRunState("done");
+      setCurrentRunId(result.workflowRunId);
       setRunCount((c) => c + 1);
+      setRunningNodeIds(nodes.map((n) => n.id));
     } else {
       setRunError(result.error);
       setRunState("error");
     }
   }, [nodes, edges, props.workflowId]);
+
+  useEffect(() => {
+    if (!currentRunId) return;
+    const interval = setInterval(async () => {
+      const detail = await getWorkflowRunDetails(currentRunId);
+      if (detail) {
+        const running = detail.nodeRuns.filter((nr) => nr.status === "running").map((nr) => nr.nodeId);
+        setRunningNodeIds(running);
+        if (detail.status !== "running") {
+          setCurrentRunId(null);
+          setRunningNodeIds([]);
+          setRunState("done");
+        }
+      }
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [currentRunId]);
 
   const isValidConnection = useCallback(
     (edgeOrConnection: Connection | WorkflowFlowEdge): boolean => {
@@ -157,35 +271,91 @@ export function WorkflowBuilder(props: {
     return types;
   }, []);
 
+  const nodesWithRunningState = useMemo(
+    () =>
+      nodes.map((n) => ({
+        ...n,
+        data: { ...n.data, isRunning: runningNodeIds.includes(n.id) },
+      })),
+    [nodes, runningNodeIds],
+  );
+
   return (
     <div className="flex h-[calc(100vh-56px)] w-full">
       <NodePalette />
 
       <div className="relative flex-1">
         <div className="flex h-14 items-center justify-between border-b border-zinc-200 bg-white/70 px-4 backdrop-blur dark:border-white/10 dark:bg-white/5">
-          <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              {props.workflowName}
-            </div>
-            <div className="text-xs text-zinc-500 dark:text-zinc-400">Cmd/Ctrl+Z undo • Shift+Cmd/Ctrl+Z redo</div>
+          <div className="min-w-0 flex-1">
+            <input
+              type="text"
+              value={workflowName}
+              onChange={(e) => setWorkflowName(e.target.value)}
+              className="w-full max-w-[240px] truncate rounded border-0 bg-transparent text-sm font-semibold text-zinc-900 outline-none focus:ring-1 focus:ring-violet-500 dark:text-zinc-100"
+              placeholder="Workflow name"
+            />
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">Cmd/Ctrl+Z undo • Shift+Cmd/Ctrl+Z redo • Auto-saves</div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={performSave}
+              disabled={saveStatus === "saving"}
+              className="flex items-center gap-1.5 rounded-full border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5 disabled:opacity-50"
+              title="Save"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saveStatus === "saving" ? "Saving…" : saveStatus === "saved" ? "Saved" : "Save"}
+            </button>
+            {saveError && (
+              <span className="text-xs text-amber-600 dark:text-amber-400" title={saveError}>
+                Save failed
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleExport}
+              className="rounded-full border border-zinc-200 p-1.5 text-zinc-600 hover:bg-zinc-50 dark:border-white/10 dark:text-zinc-400 dark:hover:bg-white/5"
+              title="Export JSON"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleImport}
+              className="rounded-full border border-zinc-200 p-1.5 text-zinc-600 hover:bg-zinc-50 dark:border-white/10 dark:text-zinc-400 dark:hover:bg-white/5"
+              title="Import JSON"
+            >
+              <FolderInput className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={runWorkflow}
-              disabled={runState === "running"}
+              disabled={runState === "running" || !!currentRunId}
               className="rounded-full bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50 dark:bg-violet-500 dark:hover:bg-violet-600"
             >
-              {runState === "running" ? "Running…" : "Run"}
+              {runState === "running" || currentRunId ? "Running…" : "Run"}
             </button>
             {runState === "done" && (
-              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Run started</span>
+              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Run completed</span>
             )}
             {runState === "error" && runError && (
-              <span className="text-xs font-medium text-amber-600 dark:text-amber-400" title={runError}>
-                {runError}
-              </span>
+              <>
+                <span className="text-xs font-medium text-amber-600 dark:text-amber-400" title={runError}>
+                  {runError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRunError(null);
+                    runWorkflow();
+                  }}
+                  className="rounded-full border border-amber-400 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-50 dark:border-amber-500 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                >
+                  Retry
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -225,7 +395,7 @@ export function WorkflowBuilder(props: {
 
         <div className="absolute inset-x-0 bottom-0 top-14">
           <ReactFlow
-            nodes={nodes}
+            nodes={nodesWithRunningState}
             edges={edges}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}

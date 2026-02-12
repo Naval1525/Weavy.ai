@@ -3,14 +3,59 @@
 import { tasks } from "@trigger.dev/sdk/v3";
 
 import { prisma } from "@/lib/db";
+import { logger } from "@/lib/logger";
+import {
+  MARKETING_KIT_TEMPLATE_NAME,
+  marketingKitEdges,
+  marketingKitNodes,
+} from "@/lib/templates/marketingKit";
+import { saveWorkflowSchema, startWorkflowRunSchema } from "@/lib/validation/workflow";
 import { validateDAG } from "@/modules/execution";
 import { requireDbUser } from "@/server/auth";
 import { workflowOrchestratorTask } from "../../../../../trigger/workflow";
 import type { WorkflowFlowEdge, WorkflowFlowNode } from "@/modules/workflow/types";
 
+const RUN_RATE_LIMIT_PER_MINUTE = 10;
+
 export type CreateWorkflowResult =
   | { ok: true; workflowId: string }
   | { ok: false; error: string };
+
+export type SaveWorkflowResult =
+  | { ok: true }
+  | { ok: false; error: string };
+
+export async function saveWorkflow(
+  workflowId: string,
+  name: string,
+  nodes: WorkflowFlowNode[],
+  edges: WorkflowFlowEdge[],
+): Promise<SaveWorkflowResult> {
+  const parsed = saveWorkflowSchema.safeParse({
+    workflowId,
+    name: name?.trim() ?? "",
+    nodes,
+    edges,
+  });
+  if (!parsed.success) {
+    const msg = parsed.error.flatten().formErrors[0] ?? "Invalid workflow data";
+    return { ok: false, error: msg };
+  }
+  const user = await requireDbUser();
+  const workflow = await prisma.workflow.findFirst({
+    where: { id: parsed.data.workflowId, userId: user.id },
+  });
+  if (!workflow) return { ok: false, error: "Workflow not found" };
+  await prisma.workflow.update({
+    where: { id: parsed.data.workflowId },
+    data: {
+      name: parsed.data.name.trim() || workflow.name,
+      nodes: parsed.data.nodes as unknown as object[],
+      edges: parsed.data.edges as unknown as object[],
+    },
+  });
+  return { ok: true };
+}
 
 export async function createWorkflow(
   name: string = "Untitled workflow",
@@ -27,6 +72,19 @@ export async function createWorkflow(
   return { ok: true, workflowId: workflow.id };
 }
 
+export async function createWorkflowFromTemplate(): Promise<CreateWorkflowResult> {
+  const user = await requireDbUser();
+  const workflow = await prisma.workflow.create({
+    data: {
+      userId: user.id,
+      name: MARKETING_KIT_TEMPLATE_NAME,
+      nodes: marketingKitNodes as unknown as object[],
+      edges: marketingKitEdges as unknown as object[],
+    },
+  });
+  return { ok: true, workflowId: workflow.id };
+}
+
 export type StartRunResult =
   | { ok: true; workflowRunId: string }
   | { ok: false; error: string };
@@ -36,16 +94,33 @@ export async function startWorkflowRun(
   nodes: WorkflowFlowNode[],
   edges: WorkflowFlowEdge[],
 ): Promise<StartRunResult> {
-  if (!workflowId?.trim()) {
-    return { ok: false, error: "Workflow ID is required" };
+  const parsed = startWorkflowRunSchema.safeParse({ workflowId, nodes, edges });
+  if (!parsed.success) {
+    const msg = parsed.error.flatten().formErrors[0] ?? "Invalid workflow data";
+    return { ok: false, error: msg };
   }
+  const { workflowId: wfId, nodes: parsedNodes, edges: parsedEdges } = parsed.data;
+
   const user = await requireDbUser();
   const workflow = await prisma.workflow.findFirst({
-    where: { id: workflowId, userId: user.id },
+    where: { id: wfId, userId: user.id },
   });
   if (!workflow) return { ok: false, error: "Workflow not found" };
 
-  const validation = validateDAG(nodes, edges);
+  const recentRuns = await prisma.workflowRun.count({
+    where: {
+      userId: user.id,
+      startedAt: { gte: new Date(Date.now() - 60_000) },
+    },
+  });
+  if (recentRuns >= RUN_RATE_LIMIT_PER_MINUTE) {
+    return {
+      ok: false,
+      error: `Rate limit: max ${RUN_RATE_LIMIT_PER_MINUTE} runs per minute. Try again shortly.`,
+    };
+  }
+
+  const validation = validateDAG(parsedNodes as WorkflowFlowNode[], parsedEdges as WorkflowFlowEdge[]);
   if (!validation.valid) {
     return { ok: false, error: "Workflow has a cycle. Remove circular connections." };
   }
@@ -59,20 +134,22 @@ export async function startWorkflowRun(
   }
 
   await prisma.workflow.update({
-    where: { id: workflowId },
-    data: { nodes: nodes as unknown as object[], edges: edges as unknown as object[] },
+    where: { id: wfId },
+    data: { nodes: parsedNodes as unknown as object[], edges: parsedEdges as unknown as object[] },
   });
 
   const run = await prisma.workflowRun.create({
     data: {
-      workflowId,
+      workflowId: wfId,
       userId: user.id,
       status: "running",
       scope: "full",
     },
   });
 
-  const nodeRuns = nodes.map((node) => ({
+  logger.info("workflow run started", { workflowRunId: run.id, workflowId: wfId, userId: user.id });
+
+  const nodeRuns = (parsedNodes as WorkflowFlowNode[]).map((node) => ({
     workflowRunId: run.id,
     nodeId: node.id,
     status: "queued" as const,

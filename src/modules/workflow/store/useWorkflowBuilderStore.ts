@@ -7,6 +7,7 @@ import {
   type NodeChange,
 } from "@xyflow/react";
 import { create } from "zustand";
+import { devtools } from "zustand/middleware";
 
 import type {
   WorkflowFlowEdge,
@@ -50,7 +51,7 @@ function clampHistory(past: FlowSnapshot[]) {
   return past.slice(past.length - MAX_HISTORY);
 }
 
-export const useWorkflowBuilderStore = create<WorkflowBuilderState>((set, get) => ({
+const workflowBuilderImpl = (set: (partial: Partial<WorkflowBuilderState> | ((s: WorkflowBuilderState) => Partial<WorkflowBuilderState>)) => void, get: () => WorkflowBuilderState): WorkflowBuilderState => ({
   nodes: [],
   edges: [],
   past: [],
@@ -186,5 +187,9 @@ export const useWorkflowBuilderStore = create<WorkflowBuilderState>((set, get) =
 
   canUndo: () => get().past.length > 0,
   canRedo: () => get().future.length > 0,
-}));
+});
+
+export const useWorkflowBuilderStore = create<WorkflowBuilderState>()(
+  devtools(workflowBuilderImpl, { name: "workflow-builder" }),
+);
 
