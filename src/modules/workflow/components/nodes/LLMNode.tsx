@@ -9,13 +9,15 @@ import type { WorkflowFlowNode, WorkflowNodeData } from "@/modules/workflow/type
 
 export function LLMNode(props: NodeProps<WorkflowFlowNode>) {
   const updateNodeData = useWorkflowBuilderStore((s) => s.updateNodeData);
-  const data = (props.data ?? {}) as WorkflowNodeData;
+  const data = (props.data ?? {}) as WorkflowNodeData & { runOutputs?: Record<string, unknown> };
   const systemPrompt =
     typeof data.inputs?.system_prompt === "string" ? data.inputs.system_prompt : "";
   const userMessage =
     typeof data.inputs?.user_message === "string" ? data.inputs.user_message : "";
   const outputText =
-    typeof data.outputs?.text === "string" ? data.outputs.text : "";
+    (typeof data.runOutputs?.text === "string" ? data.runOutputs.text : null) ??
+    (typeof data.outputs?.text === "string" ? data.outputs.text : "") ??
+    "";
 
   const onSystemPromptChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -65,7 +67,7 @@ export function LLMNode(props: NodeProps<WorkflowFlowNode>) {
         {outputText && (
           <>
             <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              Output (runs via Trigger.dev)
+              Output {data.runOutputs ? "(last run)" : ""}
             </label>
             <div className="max-h-24 overflow-auto rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-700 dark:border-white/10 dark:bg-black/20 dark:text-zinc-300">
               {outputText}

@@ -1,114 +1,101 @@
-# Weavy — Workflow Builder
+# Weavy
 
-A visual workflow builder (mini n8n / Langflow-style) with DAG execution, node-level history, Gemini (vision), FFmpeg via Trigger.dev, PostgreSQL, and Clerk auth.
+A **visual workflow builder** for AI and media pipelines. Create workflows with drag-and-drop nodes (text, images, video, LLM, crop, extract frame), connect them, and run—either in the browser or via background jobs.
 
-## Features
+---
 
-- **Canvas**: React Flow with node palette, undo/redo, DAG validation
-- **Nodes**: Text, Upload Image/Video, LLM (Gemini), Crop Image, Extract Frame
-- **Execution**: Trigger.dev orchestrator, parallel branches, run history with outputs
-- **Persistence**: Save / auto-save, export/import JSON, Marketing Kit template
-- **Auth**: Clerk; user-scoped workflows and runs
+## What it does
+
+- **Canvas workflows** — Add nodes (Text, Upload Image/Video, LLM, Crop Image, Extract Frame), connect inputs/outputs, validate DAG.
+- **Run & results** — Run the full workflow or selected nodes; see outputs in the History sidebar and on each node.
+- **Auth & persistence** — Sign in with Clerk; workflows and runs stored in PostgreSQL.
+- **Optional background runs** — Use [Trigger.dev](https://trigger.dev) for runs in a worker, or run in-process when not configured.
+
+---
 
 ## Prerequisites
 
-- Node.js 18+
-- PostgreSQL (e.g. [Neon](https://neon.tech))
-- [Clerk](https://clerk.com) app
-- [Trigger.dev](https://trigger.dev) project
-- [Google AI](https://aistudio.google.com/apikey) (Gemini API key)
+- **Node.js 20+**
+- **PostgreSQL** (local or hosted, e.g. [Neon](https://neon.tech))
+- **Clerk** account (auth)
+- **Google AI** API key (Gemini, for LLM node)
+- **Transloadit** account (for image uploads &gt; 5MB; optional for small images)
 
-## Environment
+---
 
-Copy `.env.example` to `.env` and set:
+## Setup
+
+### 1. Clone and install
+
+```bash
+git clone <repo-url>
+cd weavy
+npm install
+```
+
+### 2. Environment
+
+Copy the example env and fill in values:
+
+```bash
+cp .env.example .env
+```
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `DATABASE_URL` | Yes | PostgreSQL connection string (e.g. Neon) |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Yes | Clerk publishable key |
-| `CLERK_SECRET_KEY` | Yes | Clerk secret key |
-| `GEMINI_API_KEY` | Yes | Google Gemini API key (for LLM node) |
-| `TRANSLOADIT_KEY` | Yes | Transloadit key (for future uploads) |
-| `TRANSLOADIT_SECRET` | Yes | Transloadit secret |
-| `TRIGGER_SECRET_KEY` | Yes | Trigger.dev dev secret (starts with `tr_dev_`) |
-| `TRIGGER_PROJECT_REF` | Yes | Trigger.dev project ref (e.g. `proj_xxx`) |
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Yes | From [Clerk](https://clerk.com) |
+| `CLERK_SECRET_KEY` | Yes | From Clerk |
+| `GEMINI_API_KEY` | Yes | For LLM node ([Google AI](https://aistudio.google.com/apikey)) |
+| `TRANSLOADIT_KEY` / `TRANSLOADIT_SECRET` | For uploads &gt; 5MB | From [Transloadit](https://transloadit.com) |
+| `TRIGGER_SECRET_KEY` / `TRIGGER_PROJECT_REF` | Optional | For background runs ([Trigger.dev](https://cloud.trigger.dev)) |
 
-## Local development
+Without Trigger, runs execute **in-process** in the Next.js server. With Trigger, start the worker (see below).
 
-1. **Install and DB**
+### 3. Database
 
-   ```bash
-   npm install
-   npx prisma migrate dev
-   npm run db:seed
-   ```
+```bash
+npm run prisma:migrate
+```
 
-2. **Run Next.js**
+### 4. Run
 
-   ```bash
-   npm run dev
-   ```
+```bash
+npm run dev
+```
 
-   Open [http://localhost:3000](http://localhost:3000). Sign in with Clerk, then go to **Workflows**.
+Open [http://localhost:3000](http://localhost:3000), sign in, create or open a workflow, add nodes, connect them, and click **Run**.
 
-3. **Run Trigger.dev** (for workflow execution)
+---
 
-   In a second terminal:
+## Background runs (optional)
 
-   ```bash
-   npm run dev:trigger
-   ```
+To run workflows in a [Trigger.dev](https://trigger.dev) worker:
 
-   Leave it running so that **Run** in the builder triggers tasks (orchestrator, LLM, crop, extract frame).
+1. Create a project at [cloud.trigger.dev](https://cloud.trigger.dev) and add `TRIGGER_SECRET_KEY` and `TRIGGER_PROJECT_REF` to `.env`.
+2. In a **second terminal**:
 
-## Deployment
+```bash
+npm run dev:trigger
+```
 
-### 1. Database
+Keep this running while using **Run** so the worker can process jobs. If the worker isn’t running, the app falls back to in-process execution.
 
-- Use a hosted Postgres (Neon, Supabase, Railway).
-- Set `DATABASE_URL` in your deployment env.
-- Run migrations on deploy or once: `npx prisma migrate deploy`.
-
-### 2. Vercel (Next.js)
-
-- Import the repo in [Vercel](https://vercel.com).
-- Add all env vars from `.env.example` (use production Clerk keys for production).
-- Deploy. The app will use `DATABASE_URL` and Trigger.dev from env.
-
-### 3. Trigger.dev
-
-- Deploy tasks so runs execute in the cloud:
-
-  ```bash
-  npx trigger.dev@latest deploy
-  ```
-
-- In production, set `TRIGGER_SECRET_KEY` to your **production** Trigger secret (not `tr_dev_`).
-- Set `TRIGGER_PROJECT_REF` to your project ref.
-
-### 4. Clerk
-
-- Create a production Clerk application and set production keys in Vercel.
-- Configure allowed redirect URLs for your production domain.
+---
 
 ## Scripts
 
-| Script | Description |
-|--------|-------------|
-| `npm run dev` | Next.js dev server |
-| `npm run dev:trigger` | Trigger.dev dev server (run workflows locally) |
-| `npm run build` | Next.js production build |
-| `npm run db:seed` | Seed demo user + Marketing Kit workflow |
-| `npm run prisma:migrate` | Run Prisma migrations |
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | Start Next.js dev server |
+| `npm run dev:trigger` | Start Trigger.dev worker (optional) |
+| `npm run build` | Production build |
+| `npm run start` | Start production server |
+| `npm run prisma:migrate` | Apply DB migrations |
+| `npm run typecheck` | TypeScript check |
 
-## Project structure
+---
 
-- `src/app/(app)/workflows` — Workflow list and builder pages + actions
-- `src/modules/workflow` — Canvas, nodes, store, types
-- `src/modules/execution` — DAG validation
-- `trigger/` — Trigger.dev tasks (orchestrator, LLM, crop, extract frame)
-- `prisma/` — Schema, migrations, seed
+## Tech stack
 
-## License
-
-Private / use as needed.
+Next.js 16 · React 19 · Prisma · PostgreSQL · Clerk · React Flow · Trigger.dev · Google Gemini · Transloadit

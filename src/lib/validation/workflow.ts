@@ -4,7 +4,7 @@ export const workflowIdSchema = z.string().min(1, "Workflow ID is required").max
 export const workflowNameSchema = z.string().max(256).optional().default("Untitled workflow");
 
 const nodePositionSchema = z.object({ x: z.number(), y: z.number() });
-const nodeDataSchema = z.record(z.unknown()).optional().default({});
+const nodeDataSchema = z.record(z.string(), z.unknown()).optional().default({});
 export const workflowNodeSchema = z.object({
   id: z.string(),
   type: z.string(),

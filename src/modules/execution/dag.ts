@@ -105,3 +105,32 @@ export function validateDAG(nodes: Node[], edges: Edge[]): DAGValidationResult {
   }
   return { valid: true };
 }
+
+/**
+ * Given selected node IDs, returns the set of node IDs that must run:
+ * selected nodes plus all their upstream dependencies (transitive).
+ * If selectedIds is empty, returns all node IDs (full run).
+ */
+export function getRunnableNodeIds(
+  selectedIds: string[],
+  nodes: Node[],
+  edges: Edge[],
+): Set<string> {
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  if (selectedIds.length === 0) return nodeIds;
+
+  const upstream = buildDependencyMap(nodes, edges);
+  const runnable = new Set<string>();
+
+  function addWithUpstream(id: string): void {
+    if (runnable.has(id)) return;
+    runnable.add(id);
+    const up = upstream.get(id) ?? [];
+    for (const u of up) addWithUpstream(u);
+  }
+
+  for (const id of selectedIds) {
+    if (nodeIds.has(id)) addWithUpstream(id);
+  }
+  return runnable;
+}

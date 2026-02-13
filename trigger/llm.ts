@@ -19,13 +19,23 @@ export const llmTask = task({
     if (payload.images?.length) {
       for (const url of payload.images) {
         try {
-          const res = await fetch(url);
-          const buf = await res.arrayBuffer();
-          const base64 = Buffer.from(buf).toString("base64");
-          const mime = res.headers.get("content-type") ?? "image/png";
+          let base64: string;
+          let mime = "image/png";
+          if (url.startsWith("data:")) {
+            const match = url.match(/^data:([^;]+);base64,(.+)$/);
+            if (match) {
+              mime = match[1];
+              base64 = match[2];
+            } else continue;
+          } else {
+            const res = await fetch(url);
+            const buf = await res.arrayBuffer();
+            base64 = Buffer.from(buf).toString("base64");
+            mime = res.headers.get("content-type") ?? "image/png";
+          }
           parts.push({ inlineData: { mimeType: mime, data: base64 } });
         } catch (e) {
-          logger.warn("Failed to fetch image for LLM", { url, error: String(e) });
+          logger.warn("Failed to fetch image for LLM", { url: url.slice(0, 50), error: String(e) });
         }
       }
     }

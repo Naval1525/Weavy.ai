@@ -18,9 +18,10 @@ import {
   saveWorkflow,
   startWorkflowRun,
   type WorkflowRunListItem,
+  type WorkflowRunDetail,
 } from "@/app/(app)/workflows/[workflowId]/actions";
 import { AnimatedEdge } from "@/modules/workflow/components/AnimatedEdge";
-import { validateDAG, type DAGValidationResult } from "@/modules/execution";
+import { getRunnableNodeIds, validateDAG, type DAGValidationResult } from "@/modules/execution";
 import {
   CropImageNode,
   ExtractFrameNode,
@@ -74,10 +75,24 @@ export function WorkflowBuilder(props: {
   const [runCount, setRunCount] = useState(0);
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
   const [runningNodeIds, setRunningNodeIds] = useState<string[]>([]);
+  const [lastRunDetails, setLastRunDetails] = useState<WorkflowRunDetail | null>(null);
 
   useEffect(() => {
     setWorkflowName(props.workflowName);
   }, [props.workflowName]);
+
+  // Load latest run details by default so canvas nodes show "Result (last run)" when workflow has existing runs.
+  useEffect(() => {
+    const latest = props.initialRuns[0];
+    if (!latest || latest.status === "running") return;
+    let cancelled = false;
+    getWorkflowRunDetails(latest.id).then((detail) => {
+      if (!cancelled && detail) setLastRunDetails(detail);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.workflowId, props.initialRuns[0]?.id]);
 
   const performSave = useCallback(async () => {
     setSaveStatus("saving");
@@ -174,32 +189,51 @@ export function WorkflowBuilder(props: {
     setRunError(null);
     setCurrentRunId(null);
     setRunningNodeIds([]);
-    const result = await startWorkflowRun(props.workflowId, nodes, edges);
+    const selectedIds = nodes.filter((n) => n.selected).map((n) => n.id);
+    const runnableNodeIds =
+      selectedIds.length > 0
+        ? Array.from(getRunnableNodeIds(selectedIds, nodes, edges))
+        : undefined;
+    const result = await startWorkflowRun(props.workflowId, nodes, edges, {
+      runnableNodeIds,
+    });
     if (result.ok) {
       setCurrentRunId(result.workflowRunId);
       setRunCount((c) => c + 1);
-      setRunningNodeIds(nodes.map((n) => n.id));
+      setRunningNodeIds(runnableNodeIds ?? nodes.map((n) => n.id));
     } else {
       setRunError(result.error);
       setRunState("error");
     }
   }, [nodes, edges, props.workflowId]);
 
+  const RUN_POLL_INTERVAL_MS = 1500;
+  const RUN_POLL_MAX_DURATION_MS = 10 * 60 * 1000; // stop polling after 10 min so POSTs don't run forever
+
   useEffect(() => {
     if (!currentRunId) return;
-    const interval = setInterval(async () => {
+    const startedAt = Date.now();
+    const intervalId = setInterval(async () => {
+      if (Date.now() - startedAt > RUN_POLL_MAX_DURATION_MS) {
+        clearInterval(intervalId);
+        setCurrentRunId(null);
+        setRunningNodeIds([]);
+        setRunState("done");
+        return;
+      }
       const detail = await getWorkflowRunDetails(currentRunId);
       if (detail) {
         const running = detail.nodeRuns.filter((nr) => nr.status === "running").map((nr) => nr.nodeId);
         setRunningNodeIds(running);
         if (detail.status !== "running") {
+          setLastRunDetails(detail);
           setCurrentRunId(null);
           setRunningNodeIds([]);
           setRunState("done");
         }
       }
-    }, 1500);
-    return () => clearInterval(interval);
+    }, RUN_POLL_INTERVAL_MS);
+    return () => clearInterval(intervalId);
   }, [currentRunId]);
 
   const isValidConnection = useCallback(
@@ -225,12 +259,58 @@ export function WorkflowBuilder(props: {
     [nodes],
   );
 
+  const DRAFT_STORAGE_KEY_PREFIX = "weavy-draft-";
+
+  // Only re-initialize when opening a different workflow. Prefer draft from localStorage
+  // so unsaved edits survive refresh; otherwise use server initialNodes/initialEdges.
   useEffect(() => {
-    initialize({
+    const key = `${DRAFT_STORAGE_KEY_PREFIX}${props.workflowId}`;
+    let snapshot: { nodes: WorkflowFlowNode[]; edges: WorkflowFlowEdge[] };
+    if (typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const data = JSON.parse(raw) as { nodes?: unknown[]; edges?: unknown[] };
+          if (Array.isArray(data.nodes) && Array.isArray(data.edges)) {
+            snapshot = {
+              nodes: normalizeNodes(data.nodes as WorkflowFlowNode[]),
+              edges: normalizeEdges(data.edges as WorkflowFlowEdge[]),
+            };
+            initialize(snapshot);
+            return;
+          }
+        }
+      } catch {
+        // invalid draft: fall through to server data
+      }
+    }
+    snapshot = {
       nodes: normalizeNodes(props.initialNodes),
       edges: normalizeEdges(props.initialEdges),
-    });
-  }, [initialize, props.initialEdges, props.initialNodes]);
+    };
+    initialize(snapshot);
+  }, [props.workflowId]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional: init per workflow only
+
+  // Persist draft to localStorage so refresh doesn't lose unsaved edits.
+  useEffect(() => {
+    const key = `${DRAFT_STORAGE_KEY_PREFIX}${props.workflowId}`;
+    const t = setTimeout(() => {
+      if (typeof window !== "undefined" && nodes.length >= 0) {
+        try {
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              nodes: nodes.map((n) => ({ ...n, data: n.data ?? {} })),
+              edges: edges.map((e) => ({ ...e })),
+            }),
+          );
+        } catch {
+          // ignore quota or parse errors
+        }
+      }
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [nodes, edges, props.workflowId]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -271,13 +351,28 @@ export function WorkflowBuilder(props: {
     return types;
   }, []);
 
+  const runOutputsByNodeId = useMemo(() => {
+    if (!lastRunDetails?.nodeRuns?.length) return new Map<string, Record<string, unknown>>();
+    const map = new Map<string, Record<string, unknown>>();
+    for (const nr of lastRunDetails.nodeRuns) {
+      if (nr.outputs && Object.keys(nr.outputs).length > 0) {
+        map.set(nr.nodeId, nr.outputs);
+      }
+    }
+    return map;
+  }, [lastRunDetails]);
+
   const nodesWithRunningState = useMemo(
     () =>
       nodes.map((n) => ({
         ...n,
-        data: { ...n.data, isRunning: runningNodeIds.includes(n.id) },
+        data: {
+          ...n.data,
+          isRunning: runningNodeIds.includes(n.id),
+          runOutputs: runOutputsByNodeId.get(n.id),
+        },
       })),
-    [nodes, runningNodeIds],
+    [nodes, runningNodeIds, runOutputsByNodeId],
   );
 
   return (

@@ -2,6 +2,7 @@
 
 export {
   buildDependencyMap,
+  getRunnableNodeIds,
   hasCycle,
   validateDAG,
   type DAGValidationResult,
